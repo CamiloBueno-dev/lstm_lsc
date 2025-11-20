@@ -1,0 +1,8 @@
+fastapi
+uvicorn[standard]
+tensorflow
+opencv-python-headless
+mediapipe>=0.10.14
+numpy
+google-generativeai
+python-multipart

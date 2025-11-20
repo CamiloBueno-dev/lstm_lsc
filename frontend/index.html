@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LSC → API Relay</title>
+  <style>
+    :root { font-family: 'Inter', system-ui, sans-serif; color: #111; background: #f4f4fb; }
+    body { margin: 0; min-height: 100vh; background: linear-gradient(180deg,#eef2ff,#ffffff); }
+    main { max-width: 960px; margin: 0 auto; padding: 2rem 1.5rem 3rem; }
+    header { text-align: center; margin-bottom: 2rem; }
+    h1 { margin: 0; font-size: 2.3rem; }
+    section { background: #fff; border-radius: 1rem; padding: 1.5rem; box-shadow: 0 25px 60px rgba(13,30,89,0.08); margin-bottom: 1.5rem; }
+    .controls { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
+    input, select, button { font: inherit; }
+    input { width: 100%; border-radius: 0.75rem; padding: 0.75rem 1rem; border: 1px solid #c4c4d6; }
+    button { background: #4f46e5; color: #fff; border: none; border-radius: 0.75rem; padding: 0.8rem 1.2rem; font-size: 1rem; cursor: pointer; transition: transform .15s ease, box-shadow .15s ease; }
+    button:disabled { background: #d4d4f7; cursor: not-allowed; }
+    button:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 8px 20px rgba(79,70,229,0.25); }
+    video { width: 100%; border-radius: 0.85rem; background:#000; object-fit: cover; aspect-ratio: 16/9; }
+    .status { margin-top: 0.5rem; font-weight: 600; color: #444; }
+    .badge { display: inline-flex; gap: 0.35rem; align-items: center; padding: 0.25rem 0.65rem; border-radius: 999px; background: rgba(79,70,229,0.12); color: #312e81; font-weight: 600; }
+    .result-row { display: flex; flex-direction: column; gap: 0.35rem; margin-top: 0.5rem; }
+    .result-row span { font-size: 0.95rem; }
+    .result-list { display: flex; gap: 0.75rem; flex-wrap: wrap; margin-top: 0.25rem; }
+    .result-chip { background: #eef2ff; color: #312e81; padding: 0.35rem 0.8rem; border-radius: 999px; font-weight: 600; }
+    footer { text-align: center; font-size: 0.85rem; color: #555; margin-top: 1rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="badge">Frontend Relay</p>
+      <h1>Envía tus videos a cualquier API disponible</h1>
+      <p>Permite la cámara, graba un clip o sube un video y especifica la URL del backend que deseas usar.</p>
+    </header>
+
+    <section>
+      <h2>Configura la API</h2>
+      <div class="controls">
+        <input id="apiUrl" type="url" placeholder="https://mi-api-ejemplo.com" />
+        <button id="saveApi">Guardar URL actual</button>
+      </div>
+      <p class="status" id="apiStatus">Usando la misma dirección donde cargaste esta página.</p>
+    </section>
+
+    <section>
+      <h2>Señas en vivo (cámara)</h2>
+      <video id="preview" playsinline autoplay muted></video>
+      <div class="controls">
+        <button id="startCamera">Permitir cámara</button>
+        <button id="record" disabled>Grabar 3 segundos</button>
+        <button id="sendCamera" disabled>Enviar video</button>
+      </div>
+      <p class="status" id="cameraStatus">Cámara no inicializada.</p>
+    </section>
+
+    <section>
+      <h2>Video pregrabado</h2>
+      <p>Arrastra o selecciona un archivo MP4, WEBM u otro formato compatible.</p>
+      <input type="file" id="uploadVideo" accept="video/*" />
+      <p class="status" id="uploadStatus">No hay archivo seleccionado.</p>
+    </section>
+
+    <section>
+      <h2>Resultado</h2>
+      <div class="result-row">
+        <strong>Frase natural:</strong>
+        <span id="naturalSentence">Sin resultados aún.</span>
+      </div>
+      <div class="result-row">
+        <strong>Glosas detectadas:</strong>
+        <div class="result-list" id="glosaList"></div>
+      </div>
+      <div class="result-row">
+        <strong>Confianzas:</strong>
+        <span id="confidenceText">-</span>
+      </div>
+      <p class="status" id="resultStatus">Esperando entrada.</p>
+    </section>
+
+    <footer>
+      <p>Recuerda que la API debe exponer endpoints <code>/predict</code> (JSON + base64) y <code>/predict_file</code> (file upload). Elige la URL correcta y listo.</p>
+    </footer>
+  </main>
+
+  <script>
+    const preview = document.getElementById('preview');
+    const startBtn = document.getElementById('startCamera');
+    const recordBtn = document.getElementById('record');
+    const sendBtn = document.getElementById('sendCamera');
+    const cameraStatus = document.getElementById('cameraStatus');
+    const uploadInput = document.getElementById('uploadVideo');
+    const uploadStatus = document.getElementById('uploadStatus');
+    const naturalSentence = document.getElementById('naturalSentence');
+    const glosaList = document.getElementById('glosaList');
+    const confidenceText = document.getElementById('confidenceText');
+    const resultStatus = document.getElementById('resultStatus');
+    const apiUrlInput = document.getElementById('apiUrl');
+    const apiStatus = document.getElementById('apiStatus');
+    const saveApiBtn = document.getElementById('saveApi');
+
+    let mediaStream = null;
+    let mediaRecorder = null;
+    let recordedBlobs = [];
+    let lastBlob = null;
+    let savedApiBase = '';
+
+    function getApiBase() {
+      const candidate = savedApiBase || apiUrlInput.value.trim();
+      if (candidate) {
+        return candidate.replace(/\/+$/, '');
+      }
+      return window.location.origin;
+    }
+
+    function updateApiStatus(message) {
+      apiStatus.textContent = message;
+    }
+
+    saveApiBtn.addEventListener('click', event => {
+      event.preventDefault();
+      savedApiBase = apiUrlInput.value.trim();
+      if (savedApiBase) {
+        updateApiStatus(`Usando API: ${savedApiBase}`);
+      } else {
+        updateApiStatus('Usando la misma dirección donde cargaste esta página.');
+      }
+    });
+
+    function updateResult(state, data) {
+      if (state === 'idle') {
+        naturalSentence.textContent = 'Sin resultados aún.';
+        glosaList.innerHTML = '';
+        confidenceText.textContent = '-';
+        resultStatus.textContent = 'Esperando entrada.';
+        return;
+      }
+      if (state === 'loading') {
+        resultStatus.textContent = 'Procesando en la API...';
+        return;
+      }
+      if (state === 'error') {
+        resultStatus.textContent = data;
+        return;
+      }
+      naturalSentence.textContent = data.frase_natural || 'No se generó frase.';
+      glosaList.innerHTML = '';
+      data.glosas_detectadas?.forEach((glosa, index) => {
+        const chip = document.createElement('div');
+        chip.className = 'result-chip';
+        const conf = data.confianzas?.[index];
+        chip.textContent = `${glosa}${conf ? ` (${(conf*100).toFixed(1)}%)` : ''}`;
+        glosaList.appendChild(chip);
+      });
+      if (!data.glosas_detectadas?.length) {
+        glosaList.textContent = 'No se detectaron glosas.';
+      }
+      confidenceText.textContent = data.confianzas ? data.confianzas.map(c => `${(c*100).toFixed(1)}%`).join(', ') : '-';
+      resultStatus.textContent = 'Traducción completada ✔️';
+    }
+
+    async function startCamera() {
+      try {
+        mediaStream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 }, audio: false });
+        preview.srcObject = mediaStream;
+        cameraStatus.textContent = 'Cámara lista. Puedes grabar.';
+        recordBtn.disabled = false;
+        startBtn.disabled = true;
+      } catch (err) {
+        cameraStatus.textContent = 'No se obtuvo permiso de la cámara.';
+        console.error(err);
+      }
+    }
+
+    function startRecording() {
+      if (!mediaStream) {
+        cameraStatus.textContent = 'Activa la cámara primero.';
+        return;
+      }
+      recordedBlobs = [];
+      try {
+        mediaRecorder = new MediaRecorder(mediaStream, { mimeType: 'video/webm;codecs=vp9' });
+      } catch (e) {
+        mediaRecorder = new MediaRecorder(mediaStream);
+      }
+      mediaRecorder.ondataavailable = event => {
+        if (event.data && event.data.size > 0) {
+          recordedBlobs.push(event.data);
+        }
+      };
+      mediaRecorder.onstop = () => {
+        lastBlob = new Blob(recordedBlobs, { type: 'video/webm' });
+        cameraStatus.textContent = 'Grabación completa. Puedes revisar o enviar.';
+        sendBtn.disabled = false;
+      };
+      mediaRecorder.start();
+      cameraStatus.textContent = 'Grabando...';
+      recordBtn.disabled = true;
+      setTimeout(() => {
+        if (mediaRecorder && mediaRecorder.state === 'recording') {
+          mediaRecorder.stop();
+        }
+        recordBtn.disabled = false;
+      }, 3000);
+    }
+
+    async function sendRecordedVideo() {
+      if (!lastBlob) {
+        cameraStatus.textContent = 'Aún no hay grabación.';
+        return;
+      }
+      const reader = new FileReader();
+      reader.onloadend = async () => {
+        const base64 = reader.result.split(',')[1];
+        await submitBase64(base64);
+      };
+      reader.readAsDataURL(lastBlob);
+    }
+
+    async function submitBase64(base64Data) {
+      try {
+        updateResult('loading');
+        const apiBase = getApiBase();
+        const response = await fetch(`${apiBase}/predict`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ file: base64Data })
+        });
+        const payload = await response.json();
+        if (!payload.success) {
+          throw new Error(payload.error || 'Respuesta negativa del servidor.');
+        }
+        updateResult('done', payload);
+      } catch (err) {
+        console.error(err);
+        updateResult('error', err.message);
+      }
+    }
+
+    uploadInput.addEventListener('change', async event => {
+      const file = event.target.files?.[0];
+      if (!file) {
+        uploadStatus.textContent = 'Selecciona un archivo válido.';
+        return;
+      }
+      uploadStatus.textContent = `Enviando ${file.name}...`;
+      const form = new FormData();
+      form.append('file', file);
+      try {
+        updateResult('loading');
+        const apiBase = getApiBase();
+        const response = await fetch(`${apiBase}/predict_file`, {
+          method: 'POST',
+          body: form
+        });
+        const payload = await response.json();
+        if (!payload.success) {
+          throw new Error(payload.error || 'Respuesta negativa del servidor.');
+        }
+        uploadStatus.textContent = `Procesado ${file.name}`;
+        updateResult('done', payload);
+      } catch (error) {
+        console.error(error);
+        updateResult('error', error.message);
+        uploadStatus.textContent = 'No se pudo procesar el archivo.';
+      }
+    });
+
+    startBtn.addEventListener('click', startCamera);
+    recordBtn.addEventListener('click', startRecording);
+    sendBtn.addEventListener('click', sendRecordedVideo);
+    updateResult('idle');
+  </script>
+</body>
+</html>
